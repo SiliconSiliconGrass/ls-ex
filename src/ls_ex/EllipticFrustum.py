@@ -18,11 +18,17 @@
   "蝶形"五块分块（中心矩形 + 四个过渡块），再沿轴向扫掠。
 * 环向节点按各象限的弧长均匀分布，单元尺寸接近 ``element_size``；
   由于台体是整体缩放的，小端环向尺寸约为大端的 ``small_ratio`` 倍。
+
+可选的 ``target_cell_area`` 模式
+--------------------------------
+给出目标截面面积后，端盖改为“中心正方形 + Coons 过渡环 + 外侧等面积径向环带”
+的三层结构；壁面径向层也按等面积分布。过渡环把正方形到圆形的几何变化
+集中在薄环内，避免强行移动蝶形块内部节点造成的严重歪斜。
 """
 
 from __future__ import annotations
 
-from math import cos, hypot, pi, sin
+from math import cos, hypot, pi, sin, sqrt
 from typing import Sequence
 
 from .KeywordGenerator import Mesh, Vec3, _clean, as_vec3
@@ -214,11 +220,35 @@ class _Builder:
                     self.solids.append((len(self.solids) + 1, pid, corners))
 
 
+def _annulus_fractions(a: float, b: float, thickness: float,
+                       radial_cells: int) -> list[float]:
+    """Radial fractions that give equal-area layers in the offset annulus.
+
+    The area between the inner ellipse and its offset curve at distance ``d``
+    is ``L*d + pi*d^2`` (Steiner).  Equalizing this area over the radial
+    layers removes the systematic ``r*dr`` growth of the outer wall cells.
+    """
+    perimeter = ellipse_perimeter(a, b)
+    total = perimeter * thickness + pi * thickness ** 2
+    fractions = []
+    for index in range(radial_cells + 1):
+        target = total * index / radial_cells
+        distance = (-perimeter + (perimeter ** 2 + 4 * pi * target) ** 0.5) / (2 * pi)
+        fractions.append(distance / thickness)
+    fractions[0], fractions[-1] = 0.0, 1.0
+    return fractions
+
+
 def _annulus_grid(a: float, b: float, angles: Sequence[float], thickness: float,
-                  radial_cells: int) -> list[list[tuple[float, float]]]:
+                  radial_cells: int | None = None, *,
+                  fractions: Sequence[float] | None = None
+                  ) -> list[list[tuple[float, float]]]:
+    if fractions is None:
+        if radial_cells is None:
+            raise ValueError("radial_cells or fractions is required")
+        fractions = [index / radial_cells for index in range(radial_cells + 1)]
     rows = []
-    for r_index in range(radial_cells + 1):
-        f = r_index / radial_cells
+    for f in fractions:
         row = []
         for theta in angles:
             inner = (a * cos(theta), b * sin(theta))
@@ -228,24 +258,111 @@ def _annulus_grid(a: float, b: float, angles: Sequence[float], thickness: float,
     return rows
 
 
+def _cap_ring_layout(a: float, b: float, m_right: int, m_top: int,
+                     target_area: float,
+                     core_scale: float = 1.0) -> tuple[float, float, int, int]:
+    """Choose square core, transition-ring radius, and radial layer counts.
+
+    The cap is split into a uniform central square, a Coons transition ring
+    from that square to an intermediate ellipse, and a radial annulus from
+    the intermediate ellipse to the cavity boundary.  The ring keeps the
+    square-to-circle mapping localized, while the outer annulus is a clean
+    radial O-grid.
+    """
+    core = (target_area * m_right * m_top / (4.0 * a * b)) ** 0.5
+    core *= core_scale
+    if core >= 0.69:
+        raise ValueError(
+            "target_cell_area is too large for the square-core cap topology; "
+            "use a smaller target area (for the paper model, 1.5 mm^2 or less)"
+        )
+    rho1 = 0.98
+    if rho1 <= core * sqrt(2.0) + 1.0e-9:
+        raise ValueError(
+            "target_cell_area leaves no room for the transition ring; "
+            "reduce target_cell_area"
+        )
+    angular_cells = 2 * (m_right + m_top)
+    ring_area = a * b * (pi * rho1 ** 2 - 4.0 * core ** 2)
+    outer_area = pi * a * b * (1.0 - rho1 ** 2)
+    ring_cells = max(1, round(ring_area / (angular_cells * target_area)))
+    outer_cells = max(1, round(outer_area / (angular_cells * target_area)))
+    return core, rho1, ring_cells, outer_cells
+
+
+def _cap_ring_annulus(
+    a: float,
+    b: float,
+    m_right: int,
+    m_top: int,
+    angles_right: Sequence[float],
+    angles_top: Sequence[float],
+    angles_left: Sequence[float],
+    angles_bottom: Sequence[float],
+    core: float,
+    rho1: float,
+    ring_cells: int,
+    outer_cells: int,
+) -> tuple[list, list, list]:
+    """Build (square, four transition blocks, outer radial annulus)."""
+    sx, sy = core * a, core * b
+    square = [
+        [(-sx + 2.0 * sx * i / m_top, -sy + 2.0 * sy * j / m_right)
+         for j in range(m_right + 1)]
+        for i in range(m_top + 1)
+    ]
+
+    def ring_block(inner: Sequence[tuple[float, float]],
+                   angles: Sequence[float]) -> list[list[tuple[float, float]]]:
+        outer = [(rho1 * a * cos(t), rho1 * b * sin(t)) for t in angles]
+        return _coons_block(inner, outer, ring_cells)
+
+    right_inner = [(sx, -sy + 2.0 * sy * i / m_right) for i in range(m_right + 1)]
+    top_inner = [(sx - 2.0 * sx * i / m_top, sy) for i in range(m_top + 1)]
+    left_inner = [(-sx, sy - 2.0 * sy * i / m_right) for i in range(m_right + 1)]
+    bottom_inner = [(-sx + 2.0 * sx * i / m_top, -sy) for i in range(m_top + 1)]
+    blocks = [
+        ring_block(right_inner, angles_right),
+        ring_block(top_inner, angles_top),
+        ring_block(left_inner, angles_left),
+        ring_block(bottom_inner, angles_bottom),
+    ]
+
+    full_angles = (
+        list(angles_right[:-1]) + list(angles_top[:-1])
+        + list(angles_left[:-1]) + list(angles_bottom[:-1])
+    )
+    scales = [
+        sqrt(rho1 * rho1 + (1.0 - rho1 * rho1) * i / outer_cells)
+        for i in range(outer_cells + 1)
+    ]
+    annulus = [
+        [(a * scale * cos(t), b * scale * sin(t)) for t in full_angles]
+        for scale in scales
+    ]
+    return square, blocks, annulus
+
+
 def _butterfly_blocks(a: float, b: float, m_right: int, m_top: int,
                       angles_right: Sequence[float], angles_top: Sequence[float],
                       angles_left: Sequence[float], angles_bottom: Sequence[float],
-                      element_size: float) -> tuple[list, list]:
+                      element_size: float, *,
+                      core: float = 0.50,
+                      radial_cells: int | None = None) -> tuple[list, list]:
     """返回 (中心矩形网格, 四个 Coons 过渡块网格)，坐标已映射到物理椭圆。"""
-    core = 0.50  # 归一化坐标里中心矩形的半宽；须 < 1/sqrt(2)
     # 四个过渡块共用同一个径向层数：相邻块在对角线上的节点必须一一对应，
     # 否则块与块之间会出现不共形的"零厚度裂缝"（单元不连通）。
-    radial_cells = max(1, round((1 - core) * (a + b) / 2 / element_size))
+    if radial_cells is None:
+        radial_cells = max(1, round((1 - core) * (a + b) / 2 / element_size))
     square = [
         [(a * (-core + 2 * core * i / m_top), b * (-core + 2 * core * j / m_right))
          for j in range(m_right + 1)]
         for i in range(m_top + 1)
     ]
 
-    def block(inner_normalized, outer_angles, radial_cells):
+    def block(inner_normalized, outer_angles, cells):
         outer = [(cos(t), sin(t)) for t in outer_angles]
-        grid = _coons_block(inner_normalized, outer, radial_cells)
+        grid = _coons_block(inner_normalized, outer, cells)
         return [[(a * x, b * y) for (x, y) in row] for row in grid]
 
     # 右块：内边 = 中心矩形右边 (c,-c)->(c,c)
@@ -273,6 +390,8 @@ def elliptical_frustum_shell_mesh(
     origin: object = (0.0, 0.0, 0.0),
     pid: int = 1,
     symmetry: str = "full",
+    target_cell_area: float | None = None,
+    cap_core_scale: float = 1.0,
 ) -> Mesh:
     """生成椭圆台体壳的纯六面体网格。
 
@@ -288,6 +407,14 @@ def elliptical_frustum_shell_mesh(
         壳厚（侧壁与端盖相同）。
     element_size:
         目标单元尺寸，缺省 2（和模型单位一致，例如 mm）。
+    target_cell_area:
+        可选的截面单元面积目标（mm²）。给出后启用“中心正方形 + 过渡环 +
+        外侧径向环带”的等面积端盖拓扑，并按等面积分布壁面径向层；
+        缺省保持旧蝶形算法。
+    cap_core_scale:
+        仅 target_cell_area 模式使用：中心正方形相对目标面积对应尺寸的缩放。
+        1.0 表示正方形单元面积约等于目标面积；0.85 可缩小方形、显著降低
+        角点附近的长宽比，但方形单元会略小于目标面积。
     """
     major_axis = _positive(major_axis, "major_axis")
     minor_axis = _positive(minor_axis, "minor_axis")
@@ -295,6 +422,9 @@ def elliptical_frustum_shell_mesh(
     small_ratio = _positive(small_ratio, "small_ratio")
     thickness = _positive(thickness, "thickness")
     element_size = _positive(element_size, "element_size")
+    if target_cell_area is not None:
+        target_cell_area = _positive(target_cell_area, "target_cell_area")
+    cap_core_scale = _positive(cap_core_scale, "cap_core_scale")
     shift = as_vec3(origin, "origin")
     if symmetry not in {"full", "half-long", "half-short", "quarter"}:
         raise ValueError("symmetry must be full, half-long, half-short, or quarter")
@@ -332,6 +462,21 @@ def elliptical_frustum_shell_mesh(
     angles = right_angles[:-1] + top_angles[:-1] + left_angles[:-1] + bottom_angles[:-1]
 
     radial_cells = max(1, round(thickness / element_size))
+    cap_layouts: list[tuple[float, float, int, int]] | None = None
+    if target_cell_area is not None:
+        cap_layouts = [
+            _cap_ring_layout(
+                a0, b0, m_right, m_top, target_cell_area, cap_core_scale
+            ),
+            _cap_ring_layout(
+                a1, b1, m_right, m_top, target_cell_area, cap_core_scale
+            ),
+        ]
+        ratios = []
+        for a, b in ((a0, b0), (a1, b1)):
+            annulus_area = offset_ellipse_area(a, b, thickness) - ellipse_area(a, b)
+            ratios.append(annulus_area / (2 * (m_right + m_top) * target_cell_area))
+        radial_cells = max(1, round(sum(ratios) / len(ratios)))
     wall_cells = max(1, round(height / element_size))
     cap_cells = max(1, round(thickness / element_size))
     z_wall = [height * i / wall_cells for i in range(wall_cells + 1)]
@@ -339,7 +484,12 @@ def elliptical_frustum_shell_mesh(
     builder = _Builder()
 
     def make_annulus(a: float, b: float, z: float) -> list[list[tuple[float, float]]]:
-        return _annulus_grid(a, b, angles, thickness, radial_cells)
+        if target_cell_area is None:
+            return _annulus_grid(a, b, angles, thickness, radial_cells)
+        return _annulus_grid(
+            a, b, angles, thickness, radial_cells,
+            fractions=_annulus_fractions(a, b, thickness, radial_cells),
+        )
 
     # 侧壁：逐层截面（内腔随 z 线性收缩）
     wall_grids = []
@@ -349,7 +499,9 @@ def elliptical_frustum_shell_mesh(
     builder.sweep(wall_grids, z_wall, pid, cyclic_second=True)
 
     # 两端端盖：外环 + 蝶形内盘，截面在厚度方向不变
-    for a, b, z_start in ((a0, b0, -thickness), (a1, b1, height)):
+    for cap_index, (a, b, z_start) in enumerate(
+        ((a0, b0, -thickness), (a1, b1, height))
+    ):
         z_cap = [z_start + thickness * i / cap_cells for i in range(cap_cells + 1)]
         annulus = make_annulus(a, b, 0.0)
         builder.sweep([annulus] * len(z_cap), z_cap, pid, cyclic_second=True)
@@ -359,11 +511,26 @@ def elliptical_frustum_shell_mesh(
         qt = _quadrant_angles(a, b, pi / 4, 3 * pi / 4, m_top)
         ql = _quadrant_angles(a, b, 3 * pi / 4, 5 * pi / 4, m_right)
         qb = _quadrant_angles(a, b, 5 * pi / 4, 7 * pi / 4, m_top)
-        square, blocks = _butterfly_blocks(a, b, m_right, m_top, qr, qt, ql, qb,
-                                           element_size)
-        builder.sweep([square] * len(z_cap), z_cap, pid)
-        for block in blocks:
-            builder.sweep([block] * len(z_cap), z_cap, pid)
+        if cap_layouts is None:
+            square, blocks = _butterfly_blocks(
+                a, b, m_right, m_top, qr, qt, ql, qb, element_size
+            )
+            builder.sweep([square] * len(z_cap), z_cap, pid)
+            for block in blocks:
+                builder.sweep([block] * len(z_cap), z_cap, pid)
+        else:
+            core, rho1, ring_cells, outer_cells = cap_layouts[cap_index]
+            square, blocks, inner_annulus = _cap_ring_annulus(
+                a, b, m_right, m_top,
+                right_angles, top_angles, left_angles, bottom_angles,
+                core, rho1, ring_cells, outer_cells,
+            )
+            builder.sweep([square] * len(z_cap), z_cap, pid)
+            for block in blocks:
+                builder.sweep([block] * len(z_cap), z_cap, pid)
+            builder.sweep(
+                [inner_annulus] * len(z_cap), z_cap, pid, cyclic_second=True
+            )
 
     # 平移到 origin
     _truncate_symmetry(builder, symmetry)

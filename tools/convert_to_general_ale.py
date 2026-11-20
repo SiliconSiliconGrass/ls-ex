@@ -55,28 +55,44 @@ def general_ale_mesh(
     node_base: int,
     element_base: int,
     symmetry: str = "half-long",
+    *,
+    major_semi: float = 43.2,
+    minor_semi: float = 36.0,
+    height: float = 100.0,
+    thickness: float = 8.0,
+    small_ratio: float = 0.862475,
+    air_margin: float = 40.0,
+    ale_size: float = 2.0,
 ) -> tuple[
     KWord, KWord, list[list[int]], int, int, int
 ]:
     if symmetry not in {"full", "half-long", "half-short", "quarter"}:
         raise ValueError(f"unsupported symmetry {symmetry!r}")
-    a0, b0, h, thickness = 43.2, 36.0, 100.0, 8.0
-    small_ratio = 0.862475
-    air_margin = 40.0
-    outer_x = a0 + thickness + air_margin
-    outer_y = b0 + thickness + air_margin
-    z_min = -thickness - 0.4 * h
-    z_max = h + thickness + 0.4 * h
+    a0, b0, h = float(major_semi), float(minor_semi), float(height)
+    t = float(thickness)
+    if min(a0, b0, h, t, small_ratio, air_margin, ale_size) <= 0.0:
+        raise ValueError("general ALE geometry parameters must be positive")
+    outer_x = a0 + t + air_margin
+    outer_y = b0 + t + air_margin
+    z_min = -t - 0.4 * h
+    z_max = h + t + 0.4 * h
     x_min = 0.0 if symmetry in {"half-short", "quarter"} else -outer_x
     x_max = outer_x
     y_min = 0.0 if symmetry in {"half-long", "quarter"} else -outer_y
     y_max = outer_y
-    nx = round((x_max - x_min) / 2.0)
-    ny = round((y_max - y_min) / 2.0)
-    nz = round((z_max - z_min) / 2.0)
-    xs = [x_min + 2.0 * i for i in range(nx + 1)]
-    ys = [y_min + 2.0 * j for j in range(ny + 1)]
-    zs = [z_min + 2.0 * k for k in range(nz + 1)]
+    nx = max(1, round((x_max - x_min) / ale_size))
+    ny = max(1, round((y_max - y_min) / ale_size))
+    nz = max(1, round((z_max - z_min) / ale_size))
+    # Distribute the cells over the exact requested extent.  Using a fixed
+    # increment here would leave the last node short of x_max/y_max and shift
+    # the whole ALE domain off the symmetry axis (e.g. by 0.436 mm for the
+    # 39.436 mm circular model).
+    def axis_points(start: float, stop: float, cells: int) -> list[float]:
+        return [start + (stop - start) * i / cells for i in range(cells + 1)]
+
+    xs = axis_points(x_min, x_max, nx)
+    ys = axis_points(y_min, y_max, ny)
+    zs = axis_points(z_min, z_max, nz)
 
     def node_id(i: int, j: int, k: int) -> int:
         return node_base + (k * (ny + 1) + j) * (nx + 1) + i
@@ -165,6 +181,13 @@ def convert(
     *,
     symmetry: str = "half-long",
     detonation_z: float = 1.0,
+    major_semi: float = 43.2,
+    minor_semi: float = 36.0,
+    height: float = 100.0,
+    thickness: float = 8.0,
+    small_ratio: float = 0.862475,
+    air_margin: float = 40.0,
+    ale_size: float = 2.0,
 ) -> None:
     deck = KeywordFile.load(source)
     deck.keywords = [keyword for keyword in deck.keywords
@@ -176,7 +199,14 @@ def convert(
     node_base = max(nodes, default=0) + 1
     element_base = max(solids, default=0) + 1
     node_block, elem_block, face_sets, nx, ny, nz = general_ale_mesh(
-        node_base, element_base, symmetry
+        node_base, element_base, symmetry,
+        major_semi=major_semi,
+        minor_semi=minor_semi,
+        height=height,
+        thickness=thickness,
+        small_ratio=small_ratio,
+        air_margin=air_margin,
+        ale_size=ale_size,
     )
 
     control_ale_word = word(
@@ -296,6 +326,8 @@ def convert(
     before_end(deck, blocks)
     deck.header.extend([
         f"$# general-ALE conversion source={source}",
+        f"$# general-ALE section: a0={major_semi:g} b0={minor_semi:g} "
+        f"H={height:g} t={thickness:g} k={small_ratio:.6f}",
         f"$# symmetry={symmetry}; explicit ALE mesh {nx}x{ny}x{nz}; "
         f"nodes start {node_base}; elements start {element_base}",
         f"$# detonation large-end center at z={detonation_z:g} mm "

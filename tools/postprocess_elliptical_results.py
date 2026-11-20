@@ -194,7 +194,12 @@ def read_no_sph_frames(
     arrays = reader.arrays
     times = np.asarray(arrays[ArrayType.global_timesteps], dtype=float)
     coordinates = np.asarray(arrays[ArrayType.node_coordinates], dtype=float)
-    displacement = np.asarray(arrays[ArrayType.node_displacement], dtype=float)
+    # lasso exposes the per-state absolute node positions under the misleading
+    # name ``node_displacement`` (state 0 already equals the initial
+    # coordinates).  Do not add ``coordinates`` again.
+    current_positions = np.asarray(
+        arrays[ArrayType.node_displacement], dtype=float
+    )
     velocity = np.asarray(arrays[ArrayType.node_velocity], dtype=float)
     alive = np.asarray(arrays[ArrayType.element_solid_is_alive], dtype=float)
     element_nodes = np.asarray(
@@ -212,7 +217,7 @@ def read_no_sph_frames(
     for frame_index, time in enumerate(times):
         active_local = alive[frame_index, shell_elements] > 0.5
         active_nodes = shell_nodes[active_local]
-        current_nodes = coordinates + displacement[frame_index]
+        current_nodes = current_positions[frame_index]
         initial_positions = coordinates[active_nodes].mean(axis=1)
         positions = current_nodes[active_nodes].mean(axis=1)
         velocities = velocity[frame_index, active_nodes].mean(axis=1)
@@ -277,7 +282,10 @@ def read_sph_frames(
     sph_nodes = np.asarray(arrays[ArrayType.sph_node_indexes], dtype=np.int64)
     hierarchy_node_ids = np.asarray(arrays[ArrayType.node_ids], dtype=np.int64)
     coordinates = np.asarray(arrays[ArrayType.node_coordinates], dtype=float)
-    displacement = np.asarray(arrays[ArrayType.node_displacement], dtype=float)
+    # See read_no_sph_frames: this array already holds absolute positions.
+    current_positions = np.asarray(
+        arrays[ArrayType.node_displacement], dtype=float
+    )
     velocity = np.asarray(arrays[ArrayType.node_velocity], dtype=float)
     deletion = np.asarray(arrays[ArrayType.sph_deletion], dtype=float)
     radius = np.asarray(arrays[ArrayType.sph_radius], dtype=float)
@@ -292,7 +300,7 @@ def read_sph_frames(
         )
         active_nodes = sph_nodes[active]
         initial_positions = coordinates[active_nodes]
-        positions = initial_positions + displacement[frame_index, active_nodes]
+        positions = current_positions[frame_index, active_nodes]
         velocities = velocity[frame_index, active_nodes]
         speeds = np.linalg.norm(velocities, axis=1)
         valid = (

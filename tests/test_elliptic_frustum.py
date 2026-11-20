@@ -171,6 +171,43 @@ class EllipticFrustumTest(unittest.TestCase):
                     if symmetry in {"half-long", "quarter"}:
                         self.assertGreater(center_y, 0.0)
 
+    def test_target_cell_area_is_uniform(self) -> None:
+        # Equal-area circular frustum used by the paper models.
+        radius = 39.43602414037196
+        mesh = elliptical_frustum_shell_mesh(
+            2 * radius, 2 * radius, 100.0, 0.862474660, 8.0,
+            element_size=2.0, symmetry="quarter", target_cell_area=1.5,
+            cap_core_scale=0.85,
+        )
+        cap_areas = []
+        wall_areas = []
+        for _, _, corners in mesh.solids:
+            points = [mesh.nodes[n] for n in corners]
+            z = sum(p[2] for p in points) / 8
+            height = max(p[2] for p in points) - min(p[2] for p in points)
+            area = hex_volume(points) / height
+            if z < -1e-9 or z > 100.0 + 1e-9:
+                cap_areas.append(area)
+            elif z > 1e-9 and z < 100.0 - 1e-9:
+                wall_areas.append(area)
+
+        def coefficient(values: list[float]) -> float:
+            mean = sum(values) / len(values)
+            variance = sum((value - mean) ** 2 for value in values) / len(values)
+            return variance ** 0.5 / mean
+
+        self.assertLess(coefficient(cap_areas), 0.25)
+        self.assertLess(coefficient(wall_areas), 0.08)
+        report = assess_hex_mesh_quality(mesh, target_size=2.0)
+        self.assertTrue(report.passed)
+        self.assertLessEqual(report.skewness.maximum, 0.5)
+        self.assertGreater(report.scaled_jacobian.minimum, 0.69)
+        self.assertLess(report.aspect_ratio.maximum, 3.5)
+        exact = analytic_shell_volume(
+            2 * radius, 2 * radius, 100.0, 0.862474660, 8.0
+        ) * 0.25
+        self.assertLess(abs(mesh.solid_volume - exact) / exact, 0.005)
+
     def test_unknown_symmetry_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             elliptical_frustum_shell_mesh(

@@ -27,6 +27,8 @@ def build_case(
     output_dir: Path,
     scratch_dir: Path,
     symmetry: str,
+    target_cell_area: float | None,
+    cap_core_scale: float,
 ) -> tuple[Path, Path]:
     """Build one SPH model, its no-SPH counterpart, and a shared geometry."""
     suffix = symmetry
@@ -34,6 +36,8 @@ def build_case(
         element_size=2.0,
         fill="cylinder",
         symmetry=symmetry,
+        target_cell_area=target_cell_area,
+        cap_core_scale=cap_core_scale,
     )
     append_before_end(deck, sph_words(symmetry))
     deck.header.extend([
@@ -42,6 +46,8 @@ def build_case(
         "$# paper-table-unit-fix: sigma0=1650 MPa (the printed GPa header is invalid)",
         "$# paper-table-unit-fix: D_CJ=6487 mm/ms (1 m/s = 1 mm/ms)",
         "$# detonation: explosive large-end face center (0,0,0)",
+        f"$# target cross-section cell area={target_cell_area} mm^2",
+        f"$# cap core scale={cap_core_scale:g}",
     ])
 
     source = scratch_dir / f"sph_{suffix}_sale.k"
@@ -107,6 +113,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="append",
         help="restrict the export to one or more symmetry variants",
     )
+    parser.add_argument(
+        "--target-cell-area",
+        type=float,
+        default=None,
+        help="optional target cross-section cell area in mm^2",
+    )
+    parser.add_argument(
+        "--cap-core-scale",
+        type=float,
+        default=1.0,
+        help="central-square scale for the target-cell-area cap topology",
+    )
     args = parser.parse_args(argv)
 
     output_dir = args.output_dir.resolve()
@@ -116,7 +134,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         scratch = Path(temporary)
         for symmetry in requested:
             print(f"[{symmetry}] building SPH deck", flush=True)
-            sph_entry, no_sph_entry = build_case(output_dir, scratch, symmetry)
+            sph_entry, no_sph_entry = build_case(
+                output_dir, scratch, symmetry,
+                args.target_cell_area, args.cap_core_scale,
+            )
             print(f"  wrote {sph_entry}", flush=True)
             print(f"  wrote {no_sph_entry}", flush=True)
             print(f"  shared include {output_dir / f'geometry_{symmetry}.k'}",
