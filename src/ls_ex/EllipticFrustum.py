@@ -386,6 +386,7 @@ def elliptical_frustum_shell_mesh(
     height: float,
     small_ratio: float,
     thickness: float,
+    cap_thickness: float | None = None,
     element_size: float = 2.0,
     origin: object = (0.0, 0.0, 0.0),
     pid: int = 1,
@@ -404,7 +405,10 @@ def elliptical_frustum_shell_mesh(
     small_ratio:
         小端面相对大端面的位似比。
     thickness:
-        壳厚（侧壁与端盖相同）。
+        侧壁壳厚，同时用于形成端盖的径向等距轮廓。
+    cap_thickness:
+        端盖轴向厚度；缺省与侧壁壳厚相同。端盖的径向轮廓仍使用
+        ``thickness`` 形成外等距曲线。
     element_size:
         目标单元尺寸，缺省 2（和模型单位一致，例如 mm）。
     target_cell_area:
@@ -421,6 +425,9 @@ def elliptical_frustum_shell_mesh(
     height = _positive(height, "height")
     small_ratio = _positive(small_ratio, "small_ratio")
     thickness = _positive(thickness, "thickness")
+    cap_thickness = thickness if cap_thickness is None else _positive(
+        cap_thickness, "cap_thickness"
+    )
     element_size = _positive(element_size, "element_size")
     if target_cell_area is not None:
         target_cell_area = _positive(target_cell_area, "target_cell_area")
@@ -478,7 +485,7 @@ def elliptical_frustum_shell_mesh(
             ratios.append(annulus_area / (2 * (m_right + m_top) * target_cell_area))
         radial_cells = max(1, round(sum(ratios) / len(ratios)))
     wall_cells = max(1, round(height / element_size))
-    cap_cells = max(1, round(thickness / element_size))
+    cap_cells = max(1, round(cap_thickness / element_size))
     z_wall = [height * i / wall_cells for i in range(wall_cells + 1)]
 
     builder = _Builder()
@@ -500,9 +507,12 @@ def elliptical_frustum_shell_mesh(
 
     # 两端端盖：外环 + 蝶形内盘，截面在厚度方向不变
     for cap_index, (a, b, z_start) in enumerate(
-        ((a0, b0, -thickness), (a1, b1, height))
+        ((a0, b0, -cap_thickness), (a1, b1, height))
     ):
-        z_cap = [z_start + thickness * i / cap_cells for i in range(cap_cells + 1)]
+        z_cap = [
+            z_start + cap_thickness * i / cap_cells
+            for i in range(cap_cells + 1)
+        ]
         annulus = make_annulus(a, b, 0.0)
         builder.sweep([annulus] * len(z_cap), z_cap, pid, cyclic_second=True)
 
@@ -541,6 +551,7 @@ def elliptical_frustum_shell_mesh(
 
     mesh = Mesh(nodes=builder.nodes, solids=builder.solids, pid=pid,
                 description=(f"elliptic frustum shell major={major_axis} minor={minor_axis} "
-                             f"H={height} k={small_ratio} t={thickness} h={element_size} "
+                             f"H={height} k={small_ratio} t={thickness} "
+                             f"cap_t={cap_thickness} h={element_size} "
                              f"symmetry={symmetry}"))
     return mesh

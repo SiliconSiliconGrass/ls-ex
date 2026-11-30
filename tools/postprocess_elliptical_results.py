@@ -131,7 +131,10 @@ def read_all_times(d3plot: Path) -> np.ndarray:
     return times
 
 
-def read_no_sph_activity(d3plot: Path) -> np.ndarray:
+def read_no_sph_activity(
+    d3plot: Path,
+    structural_part_ids: Sequence[int] | None = None,
+) -> np.ndarray:
     from lasso.dyna import ArrayType, D3plot
 
     reader = D3plot(
@@ -144,8 +147,14 @@ def read_no_sph_activity(d3plot: Path) -> np.ndarray:
     arrays = reader.arrays
     part_indexes = np.asarray(arrays[ArrayType.element_solid_part_indexes])
     part_ids = np.asarray(arrays[ArrayType.part_ids], dtype=np.int64)
-    shell_part_index = int(np.flatnonzero(part_ids == 2)[0])
-    shell_elements = np.flatnonzero(part_indexes == shell_part_index)
+    if structural_part_ids is None:
+        structural_part_ids = (2,)
+    part_indexes_to_keep = np.flatnonzero(
+        np.isin(part_ids, np.asarray(tuple(structural_part_ids), dtype=np.int64))
+    )
+    shell_elements = np.flatnonzero(
+        np.isin(part_indexes, part_indexes_to_keep)
+    )
     alive = np.asarray(arrays[ArrayType.element_solid_is_alive], dtype=float)
     return np.count_nonzero(alive[:, shell_elements] > 0.5, axis=1)
 
@@ -177,6 +186,7 @@ def read_no_sph_frames(
     d3plot: Path,
     state_indexes: Sequence[int],
     speed_max: float,
+    structural_part_ids: Sequence[int] | None = None,
 ) -> list[FrameData]:
     from lasso.dyna import ArrayType, D3plot
 
@@ -208,8 +218,14 @@ def read_no_sph_frames(
     element_ids = np.asarray(arrays[ArrayType.element_solid_ids], dtype=np.int64)
     part_indexes = np.asarray(arrays[ArrayType.element_solid_part_indexes])
     part_ids = np.asarray(arrays[ArrayType.part_ids], dtype=np.int64)
-    shell_part_index = int(np.flatnonzero(part_ids == 2)[0])
-    shell_elements = np.flatnonzero(part_indexes == shell_part_index)
+    if structural_part_ids is None:
+        structural_part_ids = (2,)
+    part_indexes_to_keep = np.flatnonzero(
+        np.isin(part_ids, np.asarray(tuple(structural_part_ids), dtype=np.int64))
+    )
+    shell_elements = np.flatnonzero(
+        np.isin(part_indexes, part_indexes_to_keep)
+    )
     shell_nodes = element_nodes[shell_elements]
     shell_ids = element_ids[shell_elements]
 
@@ -444,13 +460,16 @@ def analyze_case(
     output_dir: Path,
     target_times_us: Sequence[float],
     speed_max: float,
+    structural_part_ids: Sequence[int] | None = None,
 ) -> SimulationResult:
     output_dir.mkdir(parents=True, exist_ok=True)
     all_times = read_all_times(d3plot)
     state_indexes = nearest_state_indexes(all_times, target_times_us)
     if kind == "no-sph":
-        activity = read_no_sph_activity(d3plot)
-        frames = read_no_sph_frames(d3plot, state_indexes, speed_max)
+        activity = read_no_sph_activity(d3plot, structural_part_ids)
+        frames = read_no_sph_frames(
+            d3plot, state_indexes, speed_max, structural_part_ids
+        )
         deletion_count = None
     elif kind == "sph":
         activity, deletion_count = read_sph_activity(d3plot)

@@ -60,6 +60,7 @@ def general_ale_mesh(
     minor_semi: float = 36.0,
     height: float = 100.0,
     thickness: float = 8.0,
+    cap_thickness: float | None = None,
     small_ratio: float = 0.862475,
     air_margin: float = 40.0,
     ale_size: float = 2.0,
@@ -70,12 +71,13 @@ def general_ale_mesh(
         raise ValueError(f"unsupported symmetry {symmetry!r}")
     a0, b0, h = float(major_semi), float(minor_semi), float(height)
     t = float(thickness)
-    if min(a0, b0, h, t, small_ratio, air_margin, ale_size) <= 0.0:
+    cap_t = t if cap_thickness is None else float(cap_thickness)
+    if min(a0, b0, h, t, cap_t, small_ratio, air_margin, ale_size) <= 0.0:
         raise ValueError("general ALE geometry parameters must be positive")
     outer_x = a0 + t + air_margin
     outer_y = b0 + t + air_margin
-    z_min = -t - 0.4 * h
-    z_max = h + t + 0.4 * h
+    z_min = -cap_t - 0.4 * h
+    z_max = h + cap_t + 0.4 * h
     x_min = 0.0 if symmetry in {"half-short", "quarter"} else -outer_x
     x_max = outer_x
     y_min = 0.0 if symmetry in {"half-long", "quarter"} else -outer_y
@@ -185,6 +187,7 @@ def convert(
     minor_semi: float = 36.0,
     height: float = 100.0,
     thickness: float = 8.0,
+    cap_thickness: float | None = None,
     small_ratio: float = 0.862475,
     air_margin: float = 40.0,
     ale_size: float = 2.0,
@@ -204,6 +207,7 @@ def convert(
         minor_semi=minor_semi,
         height=height,
         thickness=thickness,
+        cap_thickness=cap_thickness,
         small_ratio=small_ratio,
         air_margin=air_margin,
         ale_size=ale_size,
@@ -327,7 +331,9 @@ def convert(
     deck.header.extend([
         f"$# general-ALE conversion source={source}",
         f"$# general-ALE section: a0={major_semi:g} b0={minor_semi:g} "
-        f"H={height:g} t={thickness:g} k={small_ratio:.6f}",
+        f"H={height:g} t={thickness:g} "
+        f"cap_t={cap_thickness if cap_thickness is not None else thickness:g} "
+        f"k={small_ratio:.6f}",
         f"$# symmetry={symmetry}; explicit ALE mesh {nx}x{ny}x{nz}; "
         f"nodes start {node_base}; elements start {element_base}",
         f"$# detonation large-end center at z={detonation_z:g} mm "

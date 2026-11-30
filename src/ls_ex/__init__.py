@@ -39,6 +39,7 @@ from .EllipticFrustum import (
     ellipse_perimeter,
     elliptical_frustum_shell_mesh,
 )
+from .GroovedEllipticalShell import grooved_elliptical_shell_mesh
 from .MeshQuality import (
     DistributionSummary,
     HexMeshQualityReport,
@@ -114,6 +115,7 @@ __all__ = [
     "format_int",
     "format_str",
     "filter_sph_outliers",
+    "grooved_elliptical_shell_mesh",
     "hex_volume",
     "hollow_box_mesh",
     "hollow_box_shell_mesh",
