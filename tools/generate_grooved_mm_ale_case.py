@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Sequence
@@ -37,13 +38,28 @@ from ls_ex import (  # noqa: E402
 )
 
 
-CASE_ID = "CAL23-E1-G"
-SEMI_MAJOR = 35.58
-SEMI_MINOR = 14.23
-THICKNESS = 3.763
+@dataclass(frozen=True)
+class GroovedCase:
+    case_id: str
+    paper_id: str
+    semi_major: float
+    semi_minor: float
+    thickness: float
+    groove_count: int
+
+
+CASES = (
+    GroovedCase("CAL23-E1-G", "E1", 35.58, 14.23, 3.763, 44),
+    GroovedCase("CAL23-E2-G", "E2", 30.34, 16.69, 3.956, 36),
+    GroovedCase("CAL23-E3-G", "E3", 26.89, 18.82, 4.053, 36),
+    GroovedCase("CAL23-E4-G", "E4", 24.40, 20.74, 4.096, 32),
+    GroovedCase("CAL23-C1-G", "C1", 22.50, 22.50, 4.108, 32),
+)
+CASE_BY_ID = {case.case_id: case for case in CASES}
+E1 = CASE_BY_ID["CAL23-E1-G"]
+
 RING_HEIGHT = 4.3
 RING_COUNT = 20
-GROOVE_COUNT = 44
 GROOVE_WIDTH = 0.3
 RESIDUAL_THICKNESS = 1.5
 CAP_THICKNESS = 3.5
@@ -90,13 +106,13 @@ def merge_meshes(meshes: Sequence[Mesh]) -> Mesh:
     )
 
 
-def cap_mesh() -> Mesh:
+def cap_mesh(grooved_case: GroovedCase) -> Mesh:
     smooth = elliptical_frustum_shell_mesh(
-        2.0 * SEMI_MAJOR,
-        2.0 * SEMI_MINOR,
+        2.0 * grooved_case.semi_major,
+        2.0 * grooved_case.semi_minor,
         CAVITY_LENGTH,
         1.0,
-        THICKNESS,
+        grooved_case.thickness,
         cap_thickness=CAP_THICKNESS,
         element_size=STRUCTURE_SIZE,
         pid=6,
@@ -254,14 +270,19 @@ def part_coupling(part_id: int) -> object:
     ])
 
 
-def build_deck_for_case(cap_fs: float = CAP_FS) -> tuple[KeywordFile, Mesh]:
+def build_deck_for_case(
+    grooved_case: GroovedCase = E1,
+    cap_fs: float = CAP_FS,
+    ale_size: float = ALE_SIZE,
+    detonation_points: Sequence[tuple[float, float, float]] | None = None,
+) -> tuple[KeywordFile, Mesh]:
     side = grooved_elliptical_shell_mesh(
-        2.0 * SEMI_MAJOR,
-        2.0 * SEMI_MINOR,
+        2.0 * grooved_case.semi_major,
+        2.0 * grooved_case.semi_minor,
         ring_count=RING_COUNT,
         ring_height=RING_HEIGHT,
-        thickness=THICKNESS,
-        groove_count=GROOVE_COUNT,
+        thickness=grooved_case.thickness,
+        groove_count=grooved_case.groove_count,
         groove_width=GROOVE_WIDTH,
         residual_thickness=RESIDUAL_THICKNESS,
         element_size=STRUCTURE_SIZE,
@@ -271,22 +292,22 @@ def build_deck_for_case(cap_fs: float = CAP_FS) -> tuple[KeywordFile, Mesh]:
         groove_root_pid=3,
         symmetry="quarter",
     )
-    caps = cap_mesh()
+    caps = cap_mesh(grooved_case)
     shell = merge_meshes((side, caps))
     source_deck = build_deck(
-        major_semi=SEMI_MAJOR,
-        minor_semi=SEMI_MINOR,
+        major_semi=grooved_case.semi_major,
+        minor_semi=grooved_case.semi_minor,
         height=CAVITY_LENGTH,
-        thickness=THICKNESS,
+        thickness=grooved_case.thickness,
         cap_thickness=CAP_THICKNESS,
         cone_angle=90.0,
         element_size=STRUCTURE_SIZE,
-        ale_size=ALE_SIZE,
+        ale_size=ale_size,
         endtim=END_TIME,
         air_margin=AIR_MARGIN,
         fill="cavity",
         symmetry="quarter",
-        section_label=f"{CASE_ID} grooved fragment rings",
+        section_label=f"{grooved_case.case_id} grooved fragment rings",
         shell_mesh=shell,
     )
     _replace_keyword(source_deck, "MAT_HIGH_EXPLOSIVE_BURN_TITLE", _explosive_block())
@@ -308,14 +329,14 @@ def build_deck_for_case(cap_fs: float = CAP_FS) -> tuple[KeywordFile, Mesh]:
             converted,
             symmetry="quarter",
             detonation_z=0.5 * ALE_SIZE,
-            major_semi=SEMI_MAJOR,
-            minor_semi=SEMI_MINOR,
+            major_semi=grooved_case.semi_major,
+            minor_semi=grooved_case.semi_minor,
             height=CAVITY_LENGTH,
-            thickness=THICKNESS,
+            thickness=grooved_case.thickness,
             cap_thickness=CAP_THICKNESS,
             small_ratio=1.0,
             air_margin=AIR_MARGIN,
-            ale_size=ALE_SIZE,
+            ale_size=ale_size,
         )
         deck = KeywordFile.load(converted)
     _remove_keyword(deck, "ALE_COUPLING_NODAL_PENALTY")
@@ -336,15 +357,29 @@ def build_deck_for_case(cap_fs: float = CAP_FS) -> tuple[KeywordFile, Mesh]:
     _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(3))
     _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(6))
     _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(7))
+    if detonation_points is not None:
+        if not detonation_points:
+            raise ValueError("detonation_points must not be empty")
+        detonation = _word("INITIAL_DETONATION", [
+            _header(["ipid", "x", "y", "z", "tl", "-", "mmgset"]),
+            *[
+                _card(
+                    5, x, y, z, 0.0, "", 0,
+                    kinds=["i", "f", "f", "f", "f", "s", "i"],
+                )
+                for x, y, z in detonation_points
+            ],
+        ])
+        _replace_keyword(deck, "INITIAL_DETONATION", detonation)
     _assert_no_sph(deck)
     _assert_mm_ale(deck)
     deck.header.extend([
-        "$# CAL23-E1-G: inner longitudinal grooves and 20 fragment rings",
-        f"$# groove_count={GROOVE_COUNT} width={GROOVE_WIDTH:g} "
+        f"$# {grooved_case.case_id}: inner longitudinal grooves and 20 fragment rings",
+        f"$# groove_count={grooved_case.groove_count} width={GROOVE_WIDTH:g} "
         f"residual_ligament={RESIDUAL_THICKNESS:g}",
         f"$# body FS=0, groove-root FS={LIGAMENT_FS:g}, "
         f"ligament bulk FS=0, cap FS={cap_fs:g}",
-        f"$# structure_mesh={STRUCTURE_SIZE:g}; mm_ale_mesh={ALE_SIZE:g}",
+        f"$# structure_mesh={STRUCTURE_SIZE:g}; mm_ale_mesh={ale_size:g}",
     ])
     return deck, shell
 
@@ -354,46 +389,65 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=Path(r"D:\MyStuff\Research\sim-playground\fem-ale-grooved-E1-1130-v3-capfs12"),
+        default=Path(r"D:\MyStuff\Research\sim-playground\fem-ale-grooved-2023-1130-v3"),
+    )
+    parser.add_argument(
+        "--cases",
+        default=",".join(case.paper_id for case in CASES),
+        help="comma-separated paper case IDs: E1,E2,E3,E4,C1",
     )
     parser.add_argument("--cap-fs", type=float, default=CAP_FS)
+    parser.add_argument("--ale-size", type=float, default=ALE_SIZE)
     args = parser.parse_args(argv)
     if not 0 < args.cap_fs <= 10:
         parser.error("--cap-fs must be in (0, 10]")
+    if args.ale_size <= 0:
+        parser.error("--ale-size must be positive")
     output_root = args.output_root.resolve()
-    case_dir = output_root / CASE_ID
-    case_dir.mkdir(parents=True, exist_ok=True)
-    deck, shell = build_deck_for_case(args.cap_fs)
-    geometry_name = "geometry_quarter.k"
-    entry, geometry = deck.split_geometry(geometry_name)
-    entry.write(case_dir / "model.k")
-    geometry.write(case_dir / geometry_name)
-    (case_dir / "lsruncommand.bat").write_text(SOLVER_BAT, encoding="utf-8")
-    metadata = {
-        "case": CASE_ID,
-        "semi_major_mm": SEMI_MAJOR,
-        "semi_minor_mm": SEMI_MINOR,
-        "thickness_mm": THICKNESS,
-        "ring_count": RING_COUNT,
-        "ring_height_mm": RING_HEIGHT,
-        "groove_count": GROOVE_COUNT,
-        "groove_width_mm": GROOVE_WIDTH,
-        "residual_ligament_mm": RESIDUAL_THICKNESS,
-        "structure_mesh_mm": STRUCTURE_SIZE,
-        "mm_ale_mesh_mm": ALE_SIZE,
-        "body_fs": 0.0,
-        "ligament_fs": LIGAMENT_FS,
-        "end_cap_fs": args.cap_fs,
-        "nodes_quarter": len(shell.nodes),
-        "solids_quarter": len(shell.solids),
-        "shell_volume_mm3_quarter": shell.solid_volume,
-        "mpi_processes": MPI_PROCESSES,
-    }
-    (case_dir / "case.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(json.dumps(metadata, ensure_ascii=False, indent=2))
+    selected_ids = [item.strip() for item in args.cases.split(",") if item.strip()]
+    paper_ids = [case.paper_id for case in CASES]
+    unknown = sorted(set(selected_ids) - set(paper_ids))
+    if unknown:
+        parser.error(f"unknown cases: {unknown}")
+    by_paper_id = {case.paper_id: case for case in CASES}
+    for paper_id in selected_ids:
+        grooved_case = by_paper_id[paper_id]
+        case_dir = output_root / grooved_case.case_id
+        case_dir.mkdir(parents=True, exist_ok=True)
+        deck, shell = build_deck_for_case(
+            grooved_case, args.cap_fs, ale_size=args.ale_size
+        )
+        geometry_name = "geometry_quarter.k"
+        entry, geometry = deck.split_geometry(geometry_name)
+        entry.write(case_dir / "model.k")
+        geometry.write(case_dir / geometry_name)
+        (case_dir / "lsruncommand.bat").write_text(SOLVER_BAT, encoding="utf-8")
+        metadata = {
+            "case": grooved_case.case_id,
+            "paper_case": grooved_case.paper_id,
+            "semi_major_mm": grooved_case.semi_major,
+            "semi_minor_mm": grooved_case.semi_minor,
+            "thickness_mm": grooved_case.thickness,
+            "ring_count": RING_COUNT,
+            "ring_height_mm": RING_HEIGHT,
+            "groove_count": grooved_case.groove_count,
+            "groove_width_mm": GROOVE_WIDTH,
+            "residual_ligament_mm": RESIDUAL_THICKNESS,
+            "structure_mesh_mm": STRUCTURE_SIZE,
+            "mm_ale_mesh_mm": args.ale_size,
+            "body_fs": 0.0,
+            "ligament_fs": LIGAMENT_FS,
+            "end_cap_fs": args.cap_fs,
+            "nodes_quarter": len(shell.nodes),
+            "solids_quarter": len(shell.solids),
+            "shell_volume_mm3_quarter": shell.solid_volume,
+            "mpi_processes": MPI_PROCESSES,
+        }
+        (case_dir / "case.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(json.dumps(metadata, ensure_ascii=False, indent=2))
     return 0
 
 

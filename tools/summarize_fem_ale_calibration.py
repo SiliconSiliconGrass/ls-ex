@@ -24,7 +24,11 @@ from postprocess_elliptical_results import (  # noqa: E402
 )
 
 
-CASE_NAMES = ("CAL23-E1-S", "CAL23-E3-S", "CAL23-C1-S", "CAL23-E1-G")
+CASE_NAMES = (
+    "CAL23-E1-S", "CAL23-E3-S", "CAL23-C1-S",
+    "CAL23-E1-G", "CAL23-E2-G", "CAL23-E3-G",
+    "CAL23-E4-G", "CAL23-C1-G",
+)
 TIMES_US = (0.0, 8.0, 10.0, 20.0, 40.0, 60.0, 100.0, 130.0, 150.0)
 SUMMARY_TIME_US = 150.0
 
@@ -39,6 +43,14 @@ PAPER_POINTS = {
                    (73.13, 1404.0), (84.38, 1441.0)),
     "CAL23-E1-G": ((3.01, 1194.0), (8.69, 1311.0), (19.25, 1471.0),
                    (34.61, 1538.0), (82.88, 1594.0)),
+    "CAL23-E2-G": ((3.99, 1286.0), (27.71, 1444.0), (53.09, 1493.0),
+                   (83.01, 1515.0)),
+    "CAL23-E3-G": ((4.32, 1329.0), (21.70, 1361.0), (40.07, 1434.0),
+                   (60.74, 1471.0), (83.97, 1493.0)),
+    "CAL23-E4-G": ((5.24, 1351.0), (15.75, 1370.0), (26.39, 1394.0),
+                   (48.43, 1423.0), (71.81, 1465.0), (83.91, 1465.0)),
+    "CAL23-C1-G": ((5.63, 1389.0), (16.88, 1439.0), (50.63, 1384.0),
+                   (73.13, 1404.0), (84.38, 1441.0)),
 }
 
 
@@ -73,7 +85,7 @@ def summary_row(case: str, result, paper_points) -> tuple[dict, list[dict]]:
         "case": case,
         "paper_mode": (
             "grooved controlled-fragment shell"
-            if case == "CAL23-E1-G"
+            if case.endswith("-G")
             else "smooth equivalent shell"
         ),
         "time_us": frame.time_ms * 1000.0,
@@ -161,7 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             target_times_us=TIMES_US,
             speed_max=6000.0,
             structural_part_ids=(
-                (2, 3, 7) if case == "CAL23-E1-G" else (2,)
+                (2, 3, 7) if case.endswith("-G") else (2,)
             ),
         )
         write_case_outputs(result, TIMES_US)

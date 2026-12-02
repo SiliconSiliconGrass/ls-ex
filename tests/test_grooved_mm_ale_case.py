@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from tools.generate_grooved_mm_ale_case import build_deck_for_case
+from tools.generate_grooved_mm_ale_case import CASES, build_deck_for_case
 
 
 class GroovedMmAleCaseTest(unittest.TestCase):
@@ -49,6 +49,26 @@ class GroovedMmAleCaseTest(unittest.TestCase):
     def test_grooved_shell_keeps_positive_volume(self) -> None:
         self.assertGreater(self.shell.solid_volume, 0.0)
         self.assertEqual({pid for _, pid, _ in self.shell.solids}, {2, 3, 6, 7})
+
+    def test_2023_case_matrix(self) -> None:
+        self.assertEqual(
+            {
+                case.paper_id: (
+                    case.semi_major,
+                    case.semi_minor,
+                    case.thickness,
+                    case.groove_count,
+                )
+                for case in CASES
+            },
+            {
+                "E1": (35.58, 14.23, 3.763, 44),
+                "E2": (30.34, 16.69, 3.956, 36),
+                "E3": (26.89, 18.82, 4.053, 36),
+                "E4": (24.40, 20.74, 4.096, 32),
+                "C1": (22.50, 22.50, 4.108, 32),
+            },
+        )
 
 
 if __name__ == "__main__":
