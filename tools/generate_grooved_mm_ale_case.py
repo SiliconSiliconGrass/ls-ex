@@ -106,6 +106,23 @@ def merge_meshes(meshes: Sequence[Mesh]) -> Mesh:
     )
 
 
+def remap_mesh_parts(mesh: Mesh, mapping: dict[int, int]) -> Mesh:
+    """Return a mesh with selected element-part IDs remapped."""
+    remapped = [
+        (eid, mapping.get(pid, pid), corners)
+        for eid, pid, corners in mesh.solids
+    ]
+    represented = {pid for _, pid, _ in remapped}
+    if len(represented) != 1:
+        raise ValueError(f"remapped mesh must contain one PID, got {represented}")
+    return Mesh(
+        nodes=dict(mesh.nodes),
+        solids=remapped,
+        pid=next(iter(represented)),
+        description=f"{mesh.description}; merged PID {sorted(represented)}",
+    )
+
+
 def cap_mesh(grooved_case: GroovedCase) -> Mesh:
     smooth = elliptical_frustum_shell_mesh(
         2.0 * grooved_case.semi_major,
@@ -143,14 +160,19 @@ def cap_mesh(grooved_case: GroovedCase) -> Mesh:
     )
 
 
-def body_material() -> object:
+def body_material(failure_strain: float = 0.0) -> object:
     return _word("MAT_PLASTIC_KINEMATIC_TITLE", [
-        _card("mat-45steel-fragment-body", width=80, kinds=["s"]),
+        _card(
+            "mat-45steel-fragment-body" if failure_strain == 0.0
+            else "mat-45steel-merged-shell",
+            width=80,
+            kinds=["s"],
+        ),
         _header(["mid", "ro", "e", "pr", "sigy", "etan", "beta"]),
         _card(3, 7.85e-3, 210000.0, 0.30, 507.0, 320.0, 0.0,
               kinds=["i"] + ["f"] * 6),
         _header(["src", "srp", "fs", "vp"]),
-        _card(0.0, 0.0, 0.0, 0.0, kinds=["f"] * 4),
+        _card(0.0, 0.0, failure_strain, 0.0, kinds=["f"] * 4),
     ])
 
 
@@ -238,13 +260,14 @@ def boundary_set(set_id: int, dofx: int, dofy: int) -> object:
     ])
 
 
-def structural_set() -> object:
+def structural_set(part_ids: Sequence[int] = (2, 3, 6, 7)) -> object:
+    padded = list(part_ids[:8]) + [0] * (8 - min(len(part_ids), 8))
     return _word("SET_PART_LIST_TITLE", [
         _card("part-structural", width=80, kinds=["s"]),
         _header(["sid"]),
         _card(1, kinds=["i"]),
         _header(["pid1", "pid2", "pid3", "pid4", "pid5", "pid6", "pid7", "pid8"]),
-        _card(2, 3, 6, 7, 0, 0, 0, 0, kinds=["i"] * 8),
+        _card(*padded, kinds=["i"] * 8),
     ])
 
 
@@ -275,6 +298,9 @@ def build_deck_for_case(
     cap_fs: float = CAP_FS,
     ale_size: float = ALE_SIZE,
     detonation_points: Sequence[tuple[float, float, float]] | None = None,
+    merge_side_shell: bool = False,
+    shell_fs: float = LIGAMENT_FS,
+    end_time: float = END_TIME,
 ) -> tuple[KeywordFile, Mesh]:
     side = grooved_elliptical_shell_mesh(
         2.0 * grooved_case.semi_major,
@@ -292,6 +318,8 @@ def build_deck_for_case(
         groove_root_pid=3,
         symmetry="quarter",
     )
+    if merge_side_shell:
+        side = remap_mesh_parts(side, {2: 2, 3: 2, 7: 2})
     caps = cap_mesh(grooved_case)
     shell = merge_meshes((side, caps))
     source_deck = build_deck(
@@ -303,7 +331,7 @@ def build_deck_for_case(
         cone_angle=90.0,
         element_size=STRUCTURE_SIZE,
         ale_size=ale_size,
-        endtim=END_TIME,
+        endtim=end_time,
         air_margin=AIR_MARGIN,
         fill="cavity",
         symmetry="quarter",
@@ -312,12 +340,18 @@ def build_deck_for_case(
     )
     _replace_keyword(source_deck, "MAT_HIGH_EXPLOSIVE_BURN_TITLE", _explosive_block())
     _replace_keyword(source_deck, "EOS_JWL_TITLE", _jwl_block())
-    _replace_keyword(source_deck, "MAT_PLASTIC_KINEMATIC_TITLE", body_material())
-    _insert_before(source_deck, "EOS_LINEAR_POLYNOMIAL_TITLE", ligament_material())
-    _insert_before(source_deck, "EOS_LINEAR_POLYNOMIAL_TITLE", ligament_bulk_material())
+    _replace_keyword(
+        source_deck,
+        "MAT_PLASTIC_KINEMATIC_TITLE",
+        body_material(shell_fs if merge_side_shell else 0.0),
+    )
+    if not merge_side_shell:
+        _insert_before(source_deck, "EOS_LINEAR_POLYNOMIAL_TITLE", ligament_material())
+        _insert_before(source_deck, "EOS_LINEAR_POLYNOMIAL_TITLE", ligament_bulk_material())
     _insert_before(source_deck, "EOS_LINEAR_POLYNOMIAL_TITLE", cap_material(cap_fs))
-    _insert_before(source_deck, "CONTACT_ERODING_SINGLE_SURFACE", ligament_part())
-    _insert_before(source_deck, "CONTACT_ERODING_SINGLE_SURFACE", ligament_bulk_part())
+    if not merge_side_shell:
+        _insert_before(source_deck, "CONTACT_ERODING_SINGLE_SURFACE", ligament_part())
+        _insert_before(source_deck, "CONTACT_ERODING_SINGLE_SURFACE", ligament_bulk_part())
     _insert_before(source_deck, "CONTACT_ERODING_SINGLE_SURFACE", cap_part())
     with TemporaryDirectory(prefix="ls-ex-grooved-e1-") as temporary:
         scratch = Path(temporary)
@@ -341,7 +375,11 @@ def build_deck_for_case(
         deck = KeywordFile.load(converted)
     _remove_keyword(deck, "ALE_COUPLING_NODAL_PENALTY")
     _remove_keyword(deck, "BOUNDARY_SPC_SYMMETRY_PLANE")
-    _insert_before(deck, "CONTACT_ERODING_SINGLE_SURFACE", structural_set())
+    _insert_before(
+        deck,
+        "CONTACT_ERODING_SINGLE_SURFACE",
+        structural_set((2, 6) if merge_side_shell else (2, 3, 6, 7)),
+    )
     _replace_keyword(deck, "CONTACT_ERODING_SINGLE_SURFACE", _contact_eroding())
     x_nodes = sorted(
         nid for nid, point in shell.nodes.items() if abs(point[0]) < 1.0e-9
@@ -354,9 +392,11 @@ def build_deck_for_case(
     _insert_before(deck, "SET_PART_LIST_TITLE", boundary_set(1001, 1, 0))
     _insert_before(deck, "SET_PART_LIST_TITLE", boundary_set(1002, 0, 1))
     # Couple the secondary structural parts separately from the body.
-    _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(3))
+    if not merge_side_shell:
+        _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(3))
     _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(6))
-    _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(7))
+    if not merge_side_shell:
+        _insert_before(deck, "SET_PART_LIST_TITLE", part_coupling(7))
     if detonation_points is not None:
         if not detonation_points:
             raise ValueError("detonation_points must not be empty")
@@ -377,8 +417,12 @@ def build_deck_for_case(
         f"$# {grooved_case.case_id}: inner longitudinal grooves and 20 fragment rings",
         f"$# groove_count={grooved_case.groove_count} width={GROOVE_WIDTH:g} "
         f"residual_ligament={RESIDUAL_THICKNESS:g}",
-        f"$# body FS=0, groove-root FS={LIGAMENT_FS:g}, "
-        f"ligament bulk FS=0, cap FS={cap_fs:g}",
+        (
+            f"$# merged side-shell FS={shell_fs:g}, cap FS={cap_fs:g}"
+            if merge_side_shell
+            else f"$# body FS=0, groove-root FS={LIGAMENT_FS:g}, "
+            f"ligament bulk FS=0, cap FS={cap_fs:g}"
+        ),
         f"$# structure_mesh={STRUCTURE_SIZE:g}; mm_ale_mesh={ale_size:g}",
     ])
     return deck, shell

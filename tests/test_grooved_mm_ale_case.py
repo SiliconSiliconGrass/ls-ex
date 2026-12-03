@@ -70,6 +70,36 @@ class GroovedMmAleCaseTest(unittest.TestCase):
             },
         )
 
+    def test_merged_side_shell_uses_one_material_and_coupling(self) -> None:
+        deck, shell = build_deck_for_case(
+            next(case for case in CASES if case.paper_id == "E2"),
+            merge_side_shell=True,
+            shell_fs=0.40,
+            end_time=0.04,
+        )
+        self.assertEqual(
+            {pid for _, pid, _ in shell.solids},
+            {2, 6},
+        )
+        names = [name.upper() for name in deck.iter_keyword_names()]
+        self.assertEqual(
+            sum(name == "CONSTRAINED_LAGRANGE_IN_SOLID" for name in names),
+            2,
+        )
+        self.assertEqual(
+            sum(name == "CONTACT_ERODING_SINGLE_SURFACE" for name in names),
+            1,
+        )
+        parts = deck.parts()
+        self.assertEqual(parts[2]["mid"], 3)
+        self.assertEqual(parts[6]["mid"], 5)
+        self.assertNotIn(3, parts)
+        self.assertNotIn(7, parts)
+        rendered = deck.dumps()
+        self.assertIn("mat-45steel-merged-shell", rendered)
+        self.assertNotIn("mat-45steel-groove-ligament", rendered)
+        self.assertNotIn("mat-45steel-ligament-bulk", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

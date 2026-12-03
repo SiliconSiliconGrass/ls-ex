@@ -364,6 +364,80 @@ def write_csv(path: Path, rows: Sequence[dict], fields: Sequence[str]) -> None:
             writer.writerow({field: row.get(field, "") for field in fields})
 
 
+def directional_fragment_rows(
+    connected_fragments_csv: Path,
+    target_angle_deg: float,
+    *,
+    angular_tolerance_deg: float = 8.0,
+) -> list[dict[str, float | int]]:
+    """Read final connected fragments nearest to a long- or short-axis sector."""
+    with connected_fragments_csv.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        return []
+    final_time = max(float(row["time_us"]) for row in rows)
+    selected = [
+        row
+        for row in rows
+        if abs(float(row["time_us"]) - final_time) < 1e-9
+        and 0.0 <= float(row["z0_mm"]) <= CAVITY_LENGTH
+        and abs(float(row["azimuth0_deg"]) - target_angle_deg)
+        <= angular_tolerance_deg
+    ]
+    return sorted(
+        (
+            {
+                "z0_mm": float(row["z0_mm"]),
+                "azimuth0_deg": float(row["azimuth0_deg"]),
+                "speed_mps": float(row["speed_mps"]),
+                "fragment_id": int(row["fragment_id"]),
+            }
+            for row in selected
+        ),
+        key=lambda row: float(row["z0_mm"]),
+    )
+
+
+def plot_directional_axial_profiles(
+    report_root: Path,
+    specs: Sequence[RunSpec],
+    target_angle_deg: float,
+    output_path: Path,
+    *,
+    y_limits: tuple[float, float],
+) -> None:
+    colors = ("#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2")
+    fig, axis = plt.subplots(figsize=(9.2, 5.3), constrained_layout=True)
+    for color, spec in zip(colors, specs, strict=True):
+        fragment_csv = (
+            report_root / "cases" / spec.case_id / "connected_fragments.csv"
+        )
+        rows = directional_fragment_rows(fragment_csv, target_angle_deg)
+        axis.plot(
+            [float(row["z0_mm"]) for row in rows],
+            [float(row["speed_mps"]) for row in rows],
+            "o-",
+            color=color,
+            linewidth=1.6,
+            markersize=4.5,
+            label=f"{spec.mode}：{MODE_LABELS[spec.mode]}",
+        )
+    axis.set_xlim(0.0, CAVITY_LENGTH)
+    axis.set_ylim(*y_limits)
+    axis.set_xticks(np.arange(0.0, CAVITY_LENGTH + 0.1, 10.0))
+    axis.set_xlabel(r"破片初始轴向位置 $z_0$ / mm")
+    axis.set_ylabel(r"破片总速度 $|\mathbf{v}|$ / (m s$^{-1}$)")
+    axis.set_title(
+        f"初始方位角 {target_angle_deg:g}°方向的轴向速度分布"
+        "（150 μs）"
+    )
+    axis.grid(color="0.9", linewidth=0.6)
+    axis.legend(frameon=False, fontsize=8, ncol=2)
+    axis.spines[["top", "right"]].set_visible(False)
+    fig.savefig(output_path, dpi=220, bbox_inches="tight")
+    plt.close(fig)
+
+
 def trend_checks(rows: Sequence[dict]) -> dict[str, bool]:
     by_mode = {row["mode"]: row for row in rows}
     radial_increase = all(
@@ -649,6 +723,21 @@ def write_readme(
             "",
             "![关键对比](initiation_comparison.png)",
             "",
+            "## 长轴与短轴方向的轴向速度分布",
+            "",
+            "下面两张图使用 150 μs 的连通破片结果，横坐标为破片初始轴向位置，"
+            "纵坐标为破片总速度。由于周向刻槽分块后破片质心不一定恰好落在轴线上，"
+            "这里分别选取最靠近长轴（初始方位角约 4.50°）和短轴"
+            "（初始方位角约 83.39°）的一列破片；每个工况均有 20 个碎片环数据点。",
+            "",
+            "### 长轴方向",
+            "",
+            "![长轴方向轴向速度](long_axis_axial_speed.png)",
+            "",
+            "### 短轴方向",
+            "",
+            "![短轴方向轴向速度](short_axis_axial_speed.png)",
+            "",
             "## 解释边界",
             "",
             "- 当前使用 2023 实验几何和 2024 起爆方式定义，不等同于论文完整 CAD；",
@@ -725,6 +814,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         angular_rows,
         ring_rows,
         output / "initiation_comparison.png",
+    )
+    specs = run_specs(root, center_case)
+    plot_directional_axial_profiles(
+        output,
+        specs,
+        0.0,
+        output / "long_axis_axial_speed.png",
+        y_limits=(1000.0, 1800.0),
+    )
+    plot_directional_axial_profiles(
+        output,
+        specs,
+        90.0,
+        output / "short_axis_axial_speed.png",
+        y_limits=(1000.0, 1800.0),
     )
     write_readme(summaries, checks, output / "README.md")
     print(f"wrote initiation study report to {output}")

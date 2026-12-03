@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from tools.summarize_2024_initiation_study import (
+    directional_fragment_rows,
     CAVITY_LENGTH,
     RING_COUNT,
     angular_profile,
@@ -25,6 +28,25 @@ class InitiationSummaryTest(unittest.TestCase):
         self.assertAlmostEqual(float(edges[0]), 0.0)
         self.assertAlmostEqual(float(edges[-1]), CAVITY_LENGTH)
         self.assertTrue((edges[1:] > edges[:-1]).all())
+
+    def test_directional_fragment_rows_select_final_shell_sector(self) -> None:
+        text = "\n".join(
+            [
+                "time_us,fragment_id,z0_mm,azimuth0_deg,speed_mps",
+                "100,1,10,4.5,1000",
+                "150,2,20,4.5,1500",
+                "150,3,30,40.0,1600",
+                "150,4,40,25.0,1700",
+                "150,5,-5,4.5,1800",
+                "150,6,95,4.5,1900",
+            ]
+        )
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "connected.csv"
+            path.write_text(text, encoding="utf-8")
+            rows = directional_fragment_rows(path, 0.0)
+        self.assertEqual([row["fragment_id"] for row in rows], [2])
+        self.assertAlmostEqual(rows[0]["speed_mps"], 1500.0)
 
     def test_trend_checks_report_expected_ordering(self) -> None:
         rows = []
