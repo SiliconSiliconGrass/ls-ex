@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Sequence
@@ -15,6 +16,10 @@ from typing import Sequence
 
 NORMAL_PATTERN = re.compile(
     r"N\s+o\s+r\s+m\s+a\s+l\s+t\s+e\s+r\s+m\s+i\s+n\s+a\s+t\s+i\s+o\s+n"
+)
+ERROR_PATTERN = re.compile(
+    r"E\s+r\s+r\s+o\s+r\s+t\s+e\s+r\s+m\s+i\s+n\s+a\s+t\s+i\s+o\s+n",
+    re.IGNORECASE,
 )
 
 
@@ -30,6 +35,17 @@ def normal_termination(case_dir: Path) -> bool:
         NORMAL_PATTERN.search(
             log.read_text(encoding="utf-8", errors="replace")
         )
+    )
+
+
+def terminate_process_tree(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    subprocess.run(
+        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
     )
 
 
@@ -89,6 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "finished_at": "",
             "elapsed_s": "",
             "normal_termination": False,
+            "error": "",
         }
         for case_dir in case_dirs
     ]
@@ -111,17 +128,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         row["started_at"] = now_text()
         write_status(status_path, rows)
         print(f"[START] {case_dir.name} {row['started_at']}", flush=True)
-        process = subprocess.run(
+        process = subprocess.Popen(
             ["cmd.exe", "/c", "lsruncommand.bat"],
             cwd=case_dir,
-            check=False,
         )
+        log_path = case_dir / "lsrun.out.txt"
+        terminated_on_error = False
+        while process.poll() is None:
+            time.sleep(10)
+            if not log_path.is_file():
+                continue
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            if ERROR_PATTERN.search(text):
+                terminate_process_tree(process)
+                terminated_on_error = True
+                break
+        return_code = process.wait()
         finished = datetime.now()
-        normal = process.returncode == 0 and normal_termination(case_dir)
+        normal = (
+            not terminated_on_error
+            and return_code == 0
+            and normal_termination(case_dir)
+        )
         row["status"] = "complete" if normal else "failed"
         row["finished_at"] = now_text()
         row["elapsed_s"] = f"{(finished - started).total_seconds():.0f}"
         row["normal_termination"] = normal
+        if not normal:
+            row["error"] = (
+                "LS-DYNA error termination"
+                if terminated_on_error
+                else f"wrapper exited with code {return_code}"
+            )
         write_status(status_path, rows)
         with manifest_path.open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
